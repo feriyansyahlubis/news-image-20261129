@@ -11,7 +11,30 @@ import { copyFileSync } from 'node:fs';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 
-copyFileSync(new URL('./entry.png', import.meta.url), join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+const source = new URL('./entry.png', import.meta.url);
+
+// Refuse anything that is not really a PNG or a JPEG before copying: the
+// gate judges the file by its first bytes, not by its name, so a renamed
+// non-image would only fail later at the gate. Check the magic bytes here
+// and stop with a clear message instead of copying a bad file.
+{
+  const fd = openSync(source, 'r');
+  try {
+    const magic = Buffer.alloc(8);
+    const read = readSync(fd, magic, 0, magic.length, 0);
+    const isPng = read >= 8 && magic[0] === 0x89 && magic[1] === 0x50 && magic[2] === 0x4e && magic[3] === 0x47 && magic[4] === 0x0d && magic[5] === 0x0a && magic[6] === 0x1a && magic[7] === 0x0a;
+    const isJpeg = read >= 3 && magic[0] === 0xff && magic[1] === 0xd8 && magic[2] === 0xff;
+    if (!isPng && !isJpeg) {
+      const seen = [...magic.subarray(0, read)].map((v) => v.toString(16).padStart(2, '0')).join(' ').toUpperCase();
+      console.error(`main.ts: refusing to copy ${source.pathname.slice(source.pathname.lastIndexOf('/') + 1)} — its first bytes (${seen || 'empty file'}) are neither a PNG signature (89 50 4E 47 0D 0A 1A 0A) nor a JPEG signature (FF D8 FF); the gate only accepts a real PNG or JPEG`);
+      process.exit(1);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+copyFileSync(source, join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
 
 // The gate's limits (reference/gate.json). The gate refuses a picture past them, not this program, which copies it
 // either way; it names on stderr each limit entry.png is past, so a local run shows it before you submit.
@@ -40,10 +63,10 @@ function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: numb
   const name = file.pathname.slice(file.pathname.lastIndexOf('/') + 1);
   const size = pictureSize(head);
   const found: string[] = [];
-  if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)})`);
-  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says)`);
-  else if (size.width > limits.max_width || size.height > limits.max_height) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.max_width}x${limits.max_height})`);
-  else if (size.width < 1 || size.height < 1) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1)`);
+  if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)}) — ${n(bytes - limits.max_bytes)} bytes over the limit${size === null ? '' : `, at ${size.width}x${size.height} pixels`}`);
+  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says) — ${n(bytes)} bytes, first bytes ${[...head.subarray(0, Math.min(head.length, 8))].map((v) => v.toString(16).padStart(2, '0')).join(' ').toUpperCase() || 'none'}`);
+  else if (size.width > limits.max_width || size.height > limits.max_height) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.max_width}x${limits.max_height}) — ${size.width > limits.max_width ? `${n(size.width - limits.max_width)} px too wide` : ''}${size.width > limits.max_width && size.height > limits.max_height ? ' and ' : ''}${size.height > limits.max_height ? `${n(size.height - limits.max_height)} px too tall` : ''}, at ${n(bytes)} bytes`);
+  else if (size.width < 1 || size.height < 1) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1), at ${n(bytes)} bytes`);
   if (found.length === 0) return [];
   const facts = size === null ? `${n(bytes)} bytes` : `${n(bytes)} bytes, ${size.width}x${size.height} pixels`;
   return [`main.ts: copied ${name} (${facts}), but the gate refuses it (${found.length === 1 ? '1 reason' : `${found.length} reasons`}):`, ...found.map((line) => `  ${line}`)];
